@@ -59,7 +59,7 @@ fn list_processes(games_only: bool) -> Vec<(u32, String)> {
 }
 
 fn run_session(proc: &memory::Process) {
-    let mut results: Vec<u64> = Vec::new();
+    let mut results: Vec<(u64, scanner::ScanType)> = Vec::new();
 
     loop {
         print!("> ");
@@ -74,7 +74,7 @@ fn run_session(proc: &memory::Process) {
         match parts.as_slice() {
             ["scan", val] => {
                 results = scanner::scan(proc, val);
-                println!("Found {} addresses", results.len());
+                println!("Found {} addresses total", results.len());
             }
             ["filter", val] => {
                 if results.is_empty() {
@@ -88,8 +88,8 @@ fn run_session(proc: &memory::Process) {
                 if results.is_empty() {
                     println!("No results.");
                 } else {
-                    for addr in &results {
-                        println!("{}", scanner::display(proc, *addr));
+                    for (addr, ty) in &results {
+                        println!("{}", scanner::display(proc, *addr, *ty));
                     }
                 }
             }
@@ -98,8 +98,8 @@ fn run_session(proc: &memory::Process) {
                     println!("No active scan results to write to.");
                 } else {
                     let mut ok = 0;
-                    for addr in &results {
-                        match scanner::write_value(proc, *addr, val) {
+                    for (addr, ty) in &results {
+                        match scanner::write_value(proc, *addr, val, *ty) {
                             Ok(_) => ok += 1,
                             Err(e) => println!("0x{:x} failed: {}", addr, e),
                         }
@@ -107,11 +107,14 @@ fn run_session(proc: &memory::Process) {
                     println!("Written to {}/{} addresses", ok, results.len());
                 }
             }
-            ["write", addr, val] => {
-                match u64::from_str_radix(addr.trim_start_matches("0x"), 16) {
-                    Ok(addr) => match scanner::write_value(proc, addr, val) {
-                        Ok(_) => println!("Written"),
-                        Err(e) => println!("Error: {}", e),
+            ["write", addr_str, val] => {
+                match u64::from_str_radix(addr_str.trim_start_matches("0x"), 16) {
+                    Ok(addr) => match results.iter().find(|(a, _)| *a == addr).map(|(_, ty)| *ty) {
+                        Some(ty) => match scanner::write_value(proc, addr, val, ty) {
+                            Ok(_) => println!("Written"),
+                            Err(e) => println!("Error: {}", e),
+                        },
+                        None => println!("Address not in scan results. Run scan/filter first."),
                     },
                     Err(_) => println!("Invalid address"),
                 }
