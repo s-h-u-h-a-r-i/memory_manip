@@ -1,0 +1,10 @@
+[package]
+name = "memory_manip"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+sysinfo = "0.38"
+clap = { version = "4", features = ["derive"] }
+libc = "0.2"
+rayon = "1"
