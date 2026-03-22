@@ -37,14 +37,6 @@ impl Process {
         Ok(buf)
     }
 
-    pub fn read<T: Copy>(&self, address: u64) -> io::Result<T> {
-        let bytes = self.read_bytes(address, std::mem::size_of::<T>())?;
-        if bytes.len() < std::mem::size_of::<T>() {
-            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "short read"));
-        }
-        Ok(unsafe { std::ptr::read_unaligned(bytes.as_ptr() as *const T) })
-    }
-
     pub fn write_bytes(&self, address: u64, data: &[u8]) -> io::Result<()> {
         let fd = self.mem_fd.as_raw_fd();
         let ret = unsafe {
@@ -61,10 +53,4 @@ impl Process {
         Ok(())
     }
 
-    pub fn write<T: Copy>(&self, address: u64, value: T) -> io::Result<()> {
-        let bytes = unsafe {
-            std::slice::from_raw_parts(&value as *const T as *const u8, std::mem::size_of::<T>())
-        };
-        self.write_bytes(address, bytes)
-    }
 }

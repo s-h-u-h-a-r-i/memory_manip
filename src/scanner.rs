@@ -7,48 +7,11 @@ pub struct Region {
     pub end: u64,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub enum ScanValue {
-    I32,
-    F32,
-}
-
-impl ScanValue {
-    pub fn matches_filter(&self, proc: &Process, addr: u64, filter_str: &str) -> bool {
-        match self {
-            ScanValue::I32 => {
-                filter_str.parse::<i32>().ok().and_then(|v| proc.read::<i32>(addr).ok().map(|cur| cur == v)).unwrap_or(false)
-            }
-            ScanValue::F32 => {
-                filter_str.parse::<f32>().ok().and_then(|v| proc.read::<f32>(addr).ok().map(|cur| cur == v)).unwrap_or(false)
-            }
-        }
-    }
-
-    pub fn display(&self, proc: &Process, addr: u64) -> String {
-        match self {
-            ScanValue::I32 => match proc.read::<i32>(addr) {
-                Ok(v) => format!("0x{:x} [i32] = {}", addr, v),
-                Err(e) => format!("0x{:x} [i32] = <error: {}>", addr, e),
-            },
-            ScanValue::F32 => match proc.read::<f32>(addr) {
-                Ok(v) => format!("0x{:x} [f32] = {}", addr, v),
-                Err(e) => format!("0x{:x} [f32] = <error: {}>", addr, e),
-            },
-        }
-    }
-
-    pub fn write_value(&self, proc: &Process, addr: u64, val_str: &str) -> io::Result<()> {
-        match self {
-            ScanValue::I32 => {
-                let v = val_str.parse::<i32>().map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-                proc.write::<i32>(addr, v)
-            }
-            ScanValue::F32 => {
-                let v = val_str.parse::<f32>().map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-                proc.write::<f32>(addr, v)
-            }
-        }
+fn value_to_bytes(val_str: &str) -> Option<Vec<u8>> {
+    if val_str.contains('.') {
+        val_str.parse::<f32>().ok().map(|v| v.to_le_bytes().to_vec())
+    } else {
+        val_str.parse::<i32>().ok().map(|v| v.to_le_bytes().to_vec())
     }
 }
 
@@ -77,8 +40,8 @@ pub fn readable_regions(pid: u32) -> io::Result<Vec<Region>> {
     Ok(regions)
 }
 
-fn scan_raw<T: Copy + PartialEq + Sync>(proc: &Process, target: T) -> Vec<u64> {
-    let size = std::mem::size_of::<T>();
+fn scan_bytes(proc: &Process, target: &[u8]) -> Vec<u64> {
+    let size = target.len();
     let regions = match readable_regions(proc.pid) {
         Ok(r) => r,
         Err(_) => return vec![],
@@ -93,8 +56,7 @@ fn scan_raw<T: Copy + PartialEq + Sync>(proc: &Process, target: T) -> Vec<u64> {
                 return matches;
             };
             for i in 0..buf.len().saturating_sub(size - 1) {
-                let val = unsafe { std::ptr::read_unaligned(buf[i..].as_ptr() as *const T) };
-                if val == target {
+                if buf[i..i + size] == *target {
                     matches.push(region.start + i as u64);
                 }
             }
@@ -103,23 +65,42 @@ fn scan_raw<T: Copy + PartialEq + Sync>(proc: &Process, target: T) -> Vec<u64> {
         .collect()
 }
 
-pub fn scan(proc: &Process, value_str: &str, type_hint: Option<&str>) -> Vec<(u64, ScanValue)> {
-    let mut results = Vec::new();
+pub fn scan(proc: &Process, value_str: &str) -> Vec<u64> {
+    let Some(bytes) = value_to_bytes(value_str) else {
+        return vec![];
+    };
+    scan_bytes(proc, &bytes)
+}
 
-    let do_i32 = matches!(type_hint, None | Some("i32"));
-    let do_f32 = matches!(type_hint, None | Some("f32"));
+pub fn filter_addrs(proc: &Process, addrs: &[u64], value_str: &str) -> Vec<u64> {
+    let Some(bytes) = value_to_bytes(value_str) else {
+        return vec![];
+    };
+    addrs
+        .iter()
+        .copied()
+        .filter(|&addr| {
+            proc.read_bytes(addr, bytes.len())
+                .map(|cur| cur == bytes)
+                .unwrap_or(false)
+        })
+        .collect()
+}
 
-    if do_i32 {
-        if let Ok(v) = value_str.parse::<i32>() {
-            results.extend(scan_raw::<i32>(proc, v).into_iter().map(|a| (a, ScanValue::I32)));
+pub fn display(proc: &Process, addr: u64) -> String {
+    match proc.read_bytes(addr, 4) {
+        Ok(b) if b.len() == 4 => {
+            let i = i32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+            let f = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+            format!("0x{:x}  i32={:}  f32={:.6}  bytes={:02x?}", addr, i, f, b)
         }
+        Ok(b) => format!("0x{:x}  bytes={:02x?}", addr, b),
+        Err(e) => format!("0x{:x}  <error: {}>", addr, e),
     }
+}
 
-    if do_f32 {
-        if let Ok(v) = value_str.parse::<f32>() {
-            results.extend(scan_raw::<f32>(proc, v).into_iter().map(|a| (a, ScanValue::F32)));
-        }
-    }
-
-    results
+pub fn write_value(proc: &Process, addr: u64, val_str: &str) -> io::Result<()> {
+    let bytes = value_to_bytes(val_str)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "unparseable value"))?;
+    proc.write_bytes(addr, &bytes)
 }

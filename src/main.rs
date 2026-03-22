@@ -59,7 +59,7 @@ fn list_processes(games_only: bool) -> Vec<(u32, String)> {
 }
 
 fn run_session(proc: &memory::Process) {
-    let mut results: Vec<(u64, scanner::ScanValue)> = Vec::new();
+    let mut results: Vec<u64> = Vec::new();
 
     loop {
         print!("> ");
@@ -72,39 +72,24 @@ fn run_session(proc: &memory::Process) {
         let start = std::time::Instant::now();
         let parts: Vec<&str> = input.splitn(3, ' ').collect();
         match parts.as_slice() {
-            // scan <val>         — searches both i32 and f32
-            // scan i32 <val>     — searches only i32
-            // scan f32 <val>     — searches only f32
-            ["scan", a, b] if *a == "i32" || *a == "f32" => {
-                results = scanner::scan(proc, b, Some(a));
-                println!("Found {} addresses", results.len());
-            }
             ["scan", val] => {
-                results = scanner::scan(proc, val, None);
-                println!("Found {} addresses ({} i32, {} f32)",
-                    results.len(),
-                    results.iter().filter(|(_, sv)| matches!(sv, scanner::ScanValue::I32)).count(),
-                    results.iter().filter(|(_, sv)| matches!(sv, scanner::ScanValue::F32)).count(),
-                );
+                results = scanner::scan(proc, val);
+                println!("Found {} addresses", results.len());
             }
             ["filter", val] => {
                 if results.is_empty() {
                     println!("No active scan. Run scan first.");
                 } else {
-                    results.retain(|(addr, sv)| sv.matches_filter(proc, *addr, val));
-                    println!("{} addresses remaining ({} i32, {} f32)",
-                        results.len(),
-                        results.iter().filter(|(_, sv)| matches!(sv, scanner::ScanValue::I32)).count(),
-                        results.iter().filter(|(_, sv)| matches!(sv, scanner::ScanValue::F32)).count(),
-                    );
+                    results = scanner::filter_addrs(proc, &results, val);
+                    println!("{} addresses remaining", results.len());
                 }
             }
             ["list"] => {
                 if results.is_empty() {
                     println!("No results.");
                 } else {
-                    for (addr, sv) in &results {
-                        println!("{}", sv.display(proc, *addr));
+                    for addr in &results {
+                        println!("{}", scanner::display(proc, *addr));
                     }
                 }
             }
@@ -113,8 +98,8 @@ fn run_session(proc: &memory::Process) {
                     println!("No active scan results to write to.");
                 } else {
                     let mut ok = 0;
-                    for (addr, sv) in &results {
-                        match sv.write_value(proc, *addr, val) {
+                    for addr in &results {
+                        match scanner::write_value(proc, *addr, val) {
                             Ok(_) => ok += 1,
                             Err(e) => println!("0x{:x} failed: {}", addr, e),
                         }
@@ -124,26 +109,16 @@ fn run_session(proc: &memory::Process) {
             }
             ["write", addr, val] => {
                 match u64::from_str_radix(addr.trim_start_matches("0x"), 16) {
-                    Ok(addr) => {
-                        // infer type: if val contains '.', write as f32, else i32
-                        let result = if val.contains('.') {
-                            val.parse::<f32>().map_err(|e| e.to_string())
-                                .and_then(|v| proc.write::<f32>(addr, v).map_err(|e| e.to_string()))
-                        } else {
-                            val.parse::<i32>().map_err(|e| e.to_string())
-                                .and_then(|v| proc.write::<i32>(addr, v).map_err(|e| e.to_string()))
-                        };
-                        match result {
-                            Ok(_) => println!("Written"),
-                            Err(e) => println!("Error: {}", e),
-                        }
-                    }
+                    Ok(addr) => match scanner::write_value(proc, addr, val) {
+                        Ok(_) => println!("Written"),
+                        Err(e) => println!("Error: {}", e),
+                    },
                     Err(_) => println!("Invalid address"),
                 }
             }
             ["quit"] | ["exit"] => break,
             _ => println!(
-                "Commands:\n  scan [i32|f32] <val>   (omit type to search both)\n  filter <val>\n  list\n  write all <val>\n  write <addr> <val>\n  quit"
+                "Commands:\n  scan <val>\n  filter <val>\n  list\n  write all <val>\n  write <addr> <val>\n  quit"
             ),
         }
         println!("Command took {:?}", start.elapsed());
