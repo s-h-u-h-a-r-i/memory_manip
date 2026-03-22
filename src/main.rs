@@ -58,6 +58,13 @@ fn list_processes(games_only: bool) -> Vec<(u32, String)> {
     processes
 }
 
+fn split_first(input: &str) -> (&str, &str) {
+    match input.split_once(char::is_whitespace) {
+        Some((a, b)) => (a, b.trim_start()),
+        None => (input, ""),
+    }
+}
+
 fn run_session(proc: &memory::Process) {
     let mut results: Vec<(u64, scanner::ScanType)> = Vec::new();
 
@@ -70,21 +77,27 @@ fn run_session(proc: &memory::Process) {
         let input = input.trim();
 
         let start = std::time::Instant::now();
-        let parts: Vec<&str> = input.splitn(3, ' ').collect();
-        match parts.as_slice() {
-            ["scan", val] => {
-                results = scanner::scan(proc, val);
-                println!("Found {} addresses total", results.len());
+        let (cmd, rest) = split_first(input);
+        match cmd {
+            "scan" => {
+                if rest.is_empty() {
+                    println!("Usage: scan <val>");
+                } else {
+                    results = scanner::scan(proc, rest);
+                    println!("Found {} addresses total", results.len());
+                }
             }
-            ["filter", val] => {
+            "filter" => {
                 if results.is_empty() {
                     println!("No active scan. Run scan first.");
+                } else if rest.is_empty() {
+                    println!("Usage: filter <val>");
                 } else {
-                    results = scanner::filter_addrs(proc, &results, val);
+                    results = scanner::filter_addrs(proc, &results, rest);
                     println!("{} addresses remaining", results.len());
                 }
             }
-            ["list"] => {
+            "list" => {
                 if results.is_empty() {
                     println!("No results.");
                 } else {
@@ -93,33 +106,46 @@ fn run_session(proc: &memory::Process) {
                     }
                 }
             }
-            ["write", "all", val] => {
-                if results.is_empty() {
-                    println!("No active scan results to write to.");
+            "write" => {
+                if rest.starts_with("all ") {
+                    let val = rest["all ".len()..].trim();
+                    if results.is_empty() {
+                        println!("No active scan results to write to.");
+                    } else if val.is_empty() {
+                        println!("Usage: write all <val>");
+                    } else {
+                        let mut ok = 0;
+                        for (addr, ty) in &results {
+                            match scanner::write_value(proc, *addr, val, *ty) {
+                                Ok(_) => ok += 1,
+                                Err(e) => println!("0x{:x} failed: {}", addr, e),
+                            }
+                        }
+                        println!("Written to {}/{} addresses", ok, results.len());
+                    }
                 } else {
-                    let mut ok = 0;
-                    for (addr, ty) in &results {
-                        match scanner::write_value(proc, *addr, val, *ty) {
-                            Ok(_) => ok += 1,
-                            Err(e) => println!("0x{:x} failed: {}", addr, e),
+                    let mut it = rest.splitn(2, char::is_whitespace);
+                    let addr_str = it.next().unwrap_or("").trim();
+                    let val = it.next().unwrap_or("").trim();
+                    if addr_str.is_empty() || val.is_empty() {
+                        println!("Usage: write <addr> <val>  or  write all <val>");
+                    } else {
+                        match u64::from_str_radix(addr_str.trim_start_matches("0x"), 16) {
+                            Ok(addr) => {
+                                match results.iter().find(|(a, _)| *a == addr).map(|(_, ty)| *ty) {
+                                    Some(ty) => match scanner::write_value(proc, addr, val, ty) {
+                                        Ok(_) => println!("Written"),
+                                        Err(e) => println!("Error: {}", e),
+                                    },
+                                    None => println!("Address not in scan results. Run scan/filter first."),
+                                }
+                            }
+                            Err(_) => println!("Invalid address"),
                         }
                     }
-                    println!("Written to {}/{} addresses", ok, results.len());
                 }
             }
-            ["write", addr_str, val] => {
-                match u64::from_str_radix(addr_str.trim_start_matches("0x"), 16) {
-                    Ok(addr) => match results.iter().find(|(a, _)| *a == addr).map(|(_, ty)| *ty) {
-                        Some(ty) => match scanner::write_value(proc, addr, val, ty) {
-                            Ok(_) => println!("Written"),
-                            Err(e) => println!("Error: {}", e),
-                        },
-                        None => println!("Address not in scan results. Run scan/filter first."),
-                    },
-                    Err(_) => println!("Invalid address"),
-                }
-            }
-            ["quit"] | ["exit"] => break,
+            "quit" | "exit" => break,
             _ => println!(
                 "Commands:\n  scan <val>\n  filter <val>\n  list\n  write all <val>\n  write <addr> <val>\n  quit"
             ),
