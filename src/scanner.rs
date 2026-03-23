@@ -71,6 +71,10 @@ pub struct Region {
     pub end: u64,
 }
 
+// Upper bound on how much memory we buffer while scanning a region.
+// Bigger values are faster but increase peak RAM during `scan`.
+const SCAN_CHUNK_SIZE: u64 = 1024 * 1024; // 1 MiB
+
 pub fn readable_regions(pid: u32) -> io::Result<Vec<Region>> {
     let maps = std::fs::read_to_string(format!("/proc/{}/maps", pid))?;
     let mut regions = Vec::new();
@@ -96,8 +100,61 @@ pub fn readable_regions(pid: u32) -> io::Result<Vec<Region>> {
     Ok(regions)
 }
 
-fn scan_bytes(proc: &Process, target: &[u8]) -> Vec<u64> {
-    let size = target.len();
+fn scan_hits_in_region(
+    proc: &Process,
+    region: &Region,
+    ty: ScanType,
+    target: &[u8],
+    last_bytes: [u8; 4],
+) -> Vec<ScanHit> {
+    let target_len = target.len();
+    let overlap = target_len.saturating_sub(1) as u64;
+
+    let mut out = Vec::new();
+    let mut pos = region.start;
+
+    while pos < region.end {
+        let remaining = region.end - pos;
+        let actual_chunk_len = std::cmp::min(remaining, SCAN_CHUNK_SIZE);
+        let read_len = std::cmp::min(remaining, actual_chunk_len + overlap);
+
+        let buf = match proc.read_bytes(pos, read_len as usize) {
+            Ok(b) => b,
+            Err(_) => return Vec::new(), // keep behavior close to "whole-region read failed"
+        };
+
+        if buf.len() < target_len {
+            break;
+        }
+
+        // Starts are valid where the match fully fits in `buf`.
+        let buf_possible_starts = buf.len() - target_len + 1;
+        // Only count matches whose start lies within the non-overlapped part,
+        // so adjacent chunks don't produce duplicates.
+        let max_start_exclusive = std::cmp::min(actual_chunk_len as usize, buf_possible_starts);
+
+        for i in 0..max_start_exclusive {
+            if buf[i..i + target_len] == *target {
+                out.push(ScanHit {
+                    addr: pos + i as u64,
+                    ty,
+                    last_bytes,
+                });
+            }
+        }
+
+        pos += actual_chunk_len;
+    }
+
+    out
+}
+
+fn scan_hits_for_target(
+    proc: &Process,
+    ty: ScanType,
+    target: &[u8],
+    last_bytes: [u8; 4],
+) -> Vec<ScanHit> {
     let regions = match readable_regions(proc.pid) {
         Ok(r) => r,
         Err(_) => return vec![],
@@ -105,19 +162,7 @@ fn scan_bytes(proc: &Process, target: &[u8]) -> Vec<u64> {
 
     regions
         .par_iter()
-        .flat_map(|region| {
-            let mut matches = Vec::new();
-            let len = (region.end - region.start) as usize;
-            let Ok(buf) = proc.read_bytes(region.start, len) else {
-                return matches;
-            };
-            for i in 0..buf.len().saturating_sub(size - 1) {
-                if buf[i..i + size] == *target {
-                    matches.push(region.start + i as u64);
-                }
-            }
-            matches
-        })
+        .flat_map(|region| scan_hits_in_region(proc, region, ty, target, last_bytes))
         .collect()
 }
 
@@ -127,17 +172,12 @@ pub fn scan(proc: &Process, value_str: &str) -> Vec<ScanHit> {
         let Some(bytes) = ty.encode(value_str) else {
             continue;
         };
-        let addrs = scan_bytes(proc, &bytes);
-        println!("  {} matches as {}", addrs.len(), ty.name());
-        for addr in addrs {
-            if let Some(last_bytes) = read_word(proc, addr) {
-                all.push(ScanHit {
-                    addr,
-                    ty,
-                    last_bytes,
-                });
-            }
-        }
+        debug_assert_eq!(bytes.len(), 4);
+        let last_bytes: [u8; 4] = bytes[..4].try_into().unwrap();
+
+        let hits = scan_hits_for_target(proc, ty, &bytes, last_bytes);
+        println!("  {} matches as {}", hits.len(), ty.name());
+        all.extend(hits);
     }
     all
 }
