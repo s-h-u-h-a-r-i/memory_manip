@@ -66,7 +66,7 @@ fn split_first(input: &str) -> (&str, &str) {
 }
 
 fn run_session(proc: &memory::Process) {
-    let mut results: Vec<(u64, scanner::ScanType)> = Vec::new();
+    let mut results: Vec<scanner::ScanHit> = Vec::new();
 
     loop {
         print!("> ");
@@ -91,9 +91,26 @@ fn run_session(proc: &memory::Process) {
                 if results.is_empty() {
                     println!("No active scan. Run scan first.");
                 } else if rest.is_empty() {
-                    println!("Usage: filter <val>");
+                    println!(
+                        "Usage: filter <val>\n       filter up | down | same | changed\n       (aliases: increased, decreased, unchanged)"
+                    );
                 } else {
-                    results = scanner::filter_addrs(proc, &results, rest);
+                    let kw = rest.to_lowercase();
+                    results = match kw.as_str() {
+                        "up" | "increased" => {
+                            scanner::filter_relative(proc, &results, scanner::FilterRel::Up)
+                        }
+                        "down" | "decreased" => {
+                            scanner::filter_relative(proc, &results, scanner::FilterRel::Down)
+                        }
+                        "same" | "unchanged" => {
+                            scanner::filter_relative(proc, &results, scanner::FilterRel::Same)
+                        }
+                        "changed" => {
+                            scanner::filter_relative(proc, &results, scanner::FilterRel::Changed)
+                        }
+                        _ => scanner::filter_exact(proc, &results, rest),
+                    };
                     println!("{} addresses remaining", results.len());
                 }
             }
@@ -101,8 +118,8 @@ fn run_session(proc: &memory::Process) {
                 if results.is_empty() {
                     println!("No results.");
                 } else {
-                    for (addr, ty) in &results {
-                        println!("{}", scanner::display(proc, *addr, *ty));
+                    for h in &results {
+                        println!("{}", scanner::display(proc, h.addr, h.ty));
                     }
                 }
             }
@@ -115,10 +132,10 @@ fn run_session(proc: &memory::Process) {
                         println!("Usage: write all <val>");
                     } else {
                         let mut ok = 0;
-                        for (addr, ty) in &results {
-                            match scanner::write_value(proc, *addr, val, *ty) {
+                        for h in &results {
+                            match scanner::write_value(proc, h.addr, val, h.ty) {
                                 Ok(_) => ok += 1,
-                                Err(e) => println!("0x{:x} failed: {}", addr, e),
+                                Err(e) => println!("0x{:x} failed: {}", h.addr, e),
                             }
                         }
                         println!("Written to {}/{} addresses", ok, results.len());
@@ -132,7 +149,7 @@ fn run_session(proc: &memory::Process) {
                     } else {
                         match u64::from_str_radix(addr_str.trim_start_matches("0x"), 16) {
                             Ok(addr) => {
-                                match results.iter().find(|(a, _)| *a == addr).map(|(_, ty)| *ty) {
+                                match results.iter().find(|h| h.addr == addr).map(|h| h.ty) {
                                     Some(ty) => match scanner::write_value(proc, addr, val, ty) {
                                         Ok(_) => println!("Written"),
                                         Err(e) => println!("Error: {}", e),
@@ -147,7 +164,7 @@ fn run_session(proc: &memory::Process) {
             }
             "quit" | "exit" => break,
             _ => println!(
-                "Commands:\n  scan <val>\n  filter <val>\n  list\n  write all <val>\n  write <addr> <val>\n  quit"
+                "Commands:\n  scan <val>\n  filter <val> | up | down | same | changed\n  list\n  write all <val>\n  write <addr> <val>\n  quit"
             ),
         }
         println!("Command took {:?}", start.elapsed());
